@@ -445,5 +445,8 @@ def train(cfg: Wav2VecConfig) -> None:
     )
 
     trainer.train(resume_from_checkpoint=cfg.resume_from_checkpoint or None)
+    # The final model (the best one with load_best_model_at_end) in output_dir, before
+    # the Hub push, so a push failure can't lose it.
+    trainer.save_model()
     if cfg.push_to_hub:
         trainer.push_to_hub()
