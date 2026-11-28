@@ -450,7 +450,14 @@ def train(cfg: Wav2VecConfig) -> None:
         remove_unused_columns=False,
     )
 
-    trainer = Trainer(
+    class _Trainer(Trainer):
+        def _load_scaler(self, checkpoint):
+            # A checkpoint saved with fp16 has scaler.pt; resumed with bf16 there is no
+            # loss scaler to load it into, and bf16 doesn't need one.
+            if getattr(self.accelerator, "scaler", None) is not None:
+                super()._load_scaler(checkpoint)
+
+    trainer = _Trainer(
         model=model,
         data_collator=_DataCollatorCTCWithPadding(
             processor=processor, pad_to_multiple_of=cfg.pad_to_multiple_of or None
