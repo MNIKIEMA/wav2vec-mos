@@ -219,7 +219,7 @@ at the top of `worker-pool-spec.yaml` (as shown above).
 **Approach used above — `gsutil rsync`, no image changes:**
 
 - `scripts/train.sh` loads the dataset straight from the Hugging Face Hub
-  via `datasets.load_dataset` (see `--dataset` in `scripts/train.sh`), so
+  via `datasets.load_dataset` (see `dataset` in `configs/train.yaml`), so
   there's no `data/` pull step — only `outputs/` needs to round-trip
   through GCS.
 - Push `outputs/` out when training finishes.

@@ -16,15 +16,24 @@ automatically via `python-dotenv`.
 
 ## Training
 
+Hyperparameters live in [`configs/train.yaml`](configs/train.yaml) (fields of
+`Wav2VecConfig` in `src/wav2vec_mos/train.py`).
+
 ```bash
 ./scripts/train.sh
 ```
 
-Override any field on the command line, e.g.:
+Override any field on the command line, or use another config:
 
 ```bash
 ./scripts/train.sh --num_train_epochs 10
+CONFIG=configs/other.yaml ./scripts/train.sh
+# without the script:
+uv run wav2vec-mos train configs/train.yaml --num_train_epochs 10
 ```
+
+The resolved config (YAML plus overrides) is saved as `train_config.json` in
+the output directory and pushed to the Hub with the model.
 
 ## Inference
 
@@ -73,6 +82,21 @@ docker run --gpus all --rm \
     wav2vec-mos:latest \
     scripts/train.sh
 ```
+
+## Modal Training
+
+`scripts/modal_train.py` runs `scripts/train.sh` (with `configs/train.yaml`, or `--config`) on a Modal GPU (default
+A100-80GB), with outputs on the `wav2vec-mos-outputs` volume. It doesn't use
+the Docker image.
+
+```bash
+uvx modal setup
+uvx modal run --detach scripts/modal_train.py --no-wait
+uvx modal volume get wav2vec-mos-outputs wav2vec-mos ./outputs/
+```
+
+See the docstring of `scripts/modal_train.py` for the smoke test, overrides,
+resuming and choosing the GPU.
 
 ## Vertex AI Training
 

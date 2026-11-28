@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = "==3.12.*"
 resolution-markers = [
     "sys_platform == 'win32'",
@@ -1485,6 +1485,7 @@ dependencies = [
     { name = "jiwer" },
     { name = "nvidia-cuda-nvrtc-cu12", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "python-dotenv" },
+    { name = "pyyaml" },
     { name = "safetensors" },
     { name = "torch" },
     { name = "torchaudio" },
@@ -1520,6 +1521,7 @@ requires-dist = [
     { name = "onnxruntime-gpu", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'onnx'", specifier = ">=1.20" },
     { name = "onnxscript", marker = "extra == 'onnx'", specifier = ">=0.3" },
     { name = "python-dotenv", specifier = ">=1.0" },
+    { name = "pyyaml", specifier = ">=6.0" },
     { name = "safetensors", specifier = ">=0.4" },
     { name = "torch", specifier = "==2.11", index = "https://download.pytorch.org/whl/cu128" },
     { name = "torchaudio", specifier = "==2.11", index = "https://download.pytorch.org/whl/cu128" },

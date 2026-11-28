@@ -2,7 +2,7 @@ import json
 import os
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -75,6 +75,7 @@ class Wav2VecConfig:
     length_column_name: str = "duration"
     preprocessing_num_proc: int = 1
     dataloader_num_workers: int = 4
+    resume_from_checkpoint: str = ""
 
 
 def _clean_text(batch: dict, col: str) -> dict:
@@ -231,6 +232,8 @@ def train(cfg: Wav2VecConfig) -> None:
 
     vocab_path = Path(cfg.output_dir) / "vocab.json"
     vocab_path.parent.mkdir(parents=True, exist_ok=True)
+    # The resolved config (YAML + overrides) next to the checkpoints, also pushed to the Hub.
+    (vocab_path.parent / "train_config.json").write_text(json.dumps(asdict(cfg), ensure_ascii=False, indent=2))
     processor = _build_processor(raw[cfg.train_split], raw[cfg.eval_split], cfg, vocab_path)
 
     raw_hub_id = cfg.hub_model_id
@@ -293,6 +296,6 @@ def train(cfg: Wav2VecConfig) -> None:
         processing_class=processor,
     )
 
-    trainer.train()
+    trainer.train(resume_from_checkpoint=cfg.resume_from_checkpoint or None)
     if cfg.push_to_hub:
         trainer.push_to_hub()
