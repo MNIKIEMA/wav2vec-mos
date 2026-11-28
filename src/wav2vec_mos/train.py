@@ -76,6 +76,9 @@ class Wav2VecConfig:
     preprocessing_num_proc: int = 1
     dataloader_num_workers: int = 4
     resume_from_checkpoint: str = ""
+    # Use only the first N examples of each split (smoke tests); -1 = all.
+    max_train_samples: int = -1
+    max_eval_samples: int = -1
 
 
 def _clean_text(batch: dict, col: str) -> dict:
@@ -188,6 +191,10 @@ def _prepare_dataset(batch: dict, processor, cfg: Wav2VecConfig) -> dict:
     return batch
 
 
+def _head(dataset, n: int):
+    return dataset.select(range(min(n, len(dataset)))) if n >= 0 else dataset
+
+
 def _prepare_split(dataset, processor, cfg: Wav2VecConfig):
     prepare_fn = lambda b: _prepare_dataset(b, processor, cfg)  # noqa: E731
     num_proc = cfg.preprocessing_num_proc if cfg.preprocessing_num_proc and cfg.preprocessing_num_proc > 1 else None
@@ -233,7 +240,9 @@ def train(cfg: Wav2VecConfig) -> None:
     vocab_path = Path(cfg.output_dir) / "vocab.json"
     vocab_path.parent.mkdir(parents=True, exist_ok=True)
     # The resolved config (YAML + overrides) next to the checkpoints, also pushed to the Hub.
-    (vocab_path.parent / "train_config.json").write_text(json.dumps(asdict(cfg), ensure_ascii=False, indent=2))
+    (vocab_path.parent / "train_config.json").write_text(
+        json.dumps(asdict(cfg), ensure_ascii=False, indent=2)
+    )
     processor = _build_processor(raw[cfg.train_split], raw[cfg.eval_split], cfg, vocab_path)
 
     raw_hub_id = cfg.hub_model_id
@@ -255,8 +264,10 @@ def train(cfg: Wav2VecConfig) -> None:
     if cfg.push_to_hub:
         processor.push_to_hub(hub_model_id or cfg.output_dir, private=cfg.hub_private)
 
-    train_ds = _prepare_split(raw[cfg.train_split], processor, cfg)
-    test_ds = _prepare_split(raw[cfg.eval_split], processor, cfg)
+    # Subset after the vocabulary is built (from the full text) and before the costly
+    # audio preprocessing.
+    train_ds = _prepare_split(_head(raw[cfg.train_split], cfg.max_train_samples), processor, cfg)
+    test_ds = _prepare_split(_head(raw[cfg.eval_split], cfg.max_eval_samples), processor, cfg)
 
     model = _load_model(cfg, processor)
 

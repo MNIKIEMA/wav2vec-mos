@@ -21,9 +21,11 @@ profile once with `uvx modal profile activate burkimbia-project`).
 
 Run from the repository root:
 
-    # smoke test: a few steps, no Hub push, no W&B
-    uvx modal run scripts/modal_train.py \
-        --extra-args "--max_steps 20 --eval_steps 10 --save_steps 10 --no_push_to_hub --report_to none"
+    # smoke test: 512/128 clips, 20 steps, no Hub push, no W&B, separate output dir
+    # (the first run still downloads the whole dataset into the cache volume)
+    uvx modal run scripts/modal_train.py --extra-args "--max_train_samples 512 \
+        --max_eval_samples 128 --max_steps 20 --eval_steps 10 --save_steps 10 \
+        --no_push_to_hub --report_to none --output_dir /outputs/smoke"
 
     # full run: --detach plus --no-wait. The command returns at once and nothing
     # in this terminal can cancel the run. (With --detach alone, Ctrl+C in the
