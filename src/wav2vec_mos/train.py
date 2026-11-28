@@ -303,11 +303,8 @@ def _load_prepared(cfg: Wav2VecConfig, prepared: Path):
 
 
 def _prepare_and_save(cfg: Wav2VecConfig, prepared: Path):
-    from datasets import disable_caching
-
-    # Features go to prepared_dir only, not a second copy in the HF cache.
-    disable_caching()
     raw = _load_raw(cfg)
+    raw_files = {f["filename"] for split in raw.values() for f in split.cache_files}
     prepared.mkdir(parents=True, exist_ok=True)
     processor = _build_processor(raw[cfg.train_split], raw[cfg.eval_split], cfg, prepared / "vocab.json")
     train_ds = _prepare_split(raw[cfg.train_split], processor, cfg)
@@ -317,6 +314,12 @@ def _prepare_and_save(cfg: Wav2VecConfig, prepared: Path):
     test_ds.save_to_disk(prepared / "eval")
     # Written last: its presence means the directory is complete.
     (prepared / "prepare.json").write_text(json.dumps(_prepare_signature(cfg), indent=2))
+    # The features now live in prepared_dir: drop their copy in the HF cache.
+    for ds in (train_ds, test_ds):
+        for f in ds.cache_files:
+            if f["filename"] not in raw_files:
+                Path(f["filename"]).unlink(missing_ok=True)
+    train_ds, test_ds = _load_prepared(cfg, prepared)[1:]
     print(f"Prepared {len(train_ds)} train / {len(test_ds)} eval examples in {prepared}", flush=True)
     return processor, train_ds, test_ds
 

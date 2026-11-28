@@ -144,10 +144,6 @@ def _run(config: str, args: list[str], env_extra: dict | None = None) -> None:
     retries=0,
 )
 def prepare(config: str, extra_args: str = "") -> None:
-    # Temporary `map` files (~ the size of the features) go to the volume, not the
-    # container disk; datasets deletes them when the process exits.
-    tmp = Path(CACHE) / "tmp"
-    tmp.mkdir(parents=True, exist_ok=True)
     _run(
         config,
         [
@@ -160,7 +156,6 @@ def prepare(config: str, extra_args: str = "") -> None:
             str(PREPARE_CPUS),
             *shlex.split(extra_args),
         ],
-        {"TMPDIR": str(tmp)},
     )
 
 
