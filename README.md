@@ -91,7 +91,7 @@ the Docker image.
 
 ```bash
 uvx modal setup
-uvx modal run --detach scripts/modal_train.py --no-wait
+MODAL_PROFILE=burkimbia-project uvx modal run --detach scripts/modal_train.py --no-wait
 uvx modal volume get wav2vec-mos-outputs wav2vec-mos ./outputs/
 ```
 

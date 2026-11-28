@@ -10,9 +10,14 @@ One-time setup (from your own terminal):
 
     uvx modal setup
 
-Secrets: the workspace secrets `huggingface-secret` (HF_TOKEN) and
-`wandb-secret` (WANDB_API_KEY). Modal injects only the secrets a function
-lists, so a new secret must be added to SECRETS below.
+Secrets: the run needs HF_TOKEN and WANDB_API_KEY. By default they come from the
+`bia-llms` secret of the burkimbia-project workspace (it also holds AWS keys,
+unused here). In another workspace, list its secrets in MODAL_SECRETS, e.g.
+MODAL_SECRETS=huggingface-secret,wandb-secret. Modal injects only the secrets a
+function lists. The run stops before training if a key is missing.
+
+Workspace: launch with MODAL_PROFILE=burkimbia-project (or activate that
+profile once with `uvx modal profile activate burkimbia-project`).
 
 Run from the repository root:
 
@@ -81,9 +86,11 @@ app = modal.App("wav2vec-mos", image=image)
 outputs = modal.Volume.from_name("wav2vec-mos-outputs", create_if_missing=True)
 cache = modal.Volume.from_name("wav2vec-mos-hf-cache", create_if_missing=True)
 SECRETS = [
-    modal.Secret.from_name("huggingface-secret", required_keys=["HF_TOKEN"]),
-    modal.Secret.from_name("wandb-secret", required_keys=["WANDB_API_KEY"]),
+    modal.Secret.from_name(name.strip())
+    for name in os.environ.get("MODAL_SECRETS", "bia-llms").split(",")
+    if name.strip()
 ]
+REQUIRED_KEYS = ["HF_TOKEN", "WANDB_API_KEY"]
 
 
 @app.function(
@@ -98,6 +105,9 @@ SECRETS = [
     retries=0,
 )
 def train(config: str, extra_args: str = "", wandb_run_id: str = "") -> None:
+    missing = [key for key in REQUIRED_KEYS if not os.environ.get(key)]
+    if missing:
+        raise SystemExit(f"Missing {', '.join(missing)}: add them to a secret listed in MODAL_SECRETS")
     cmd = [
         "bash",
         "scripts/train.sh",
