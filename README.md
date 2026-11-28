@@ -89,10 +89,27 @@ docker run --gpus all --rm \
 A100-80GB), with outputs on the `wav2vec-mos-outputs` volume. It doesn't use
 the Docker image.
 
+Audio features are computed once on CPUs (`--prepare-features`) and saved to
+the cache volume; the GPU run loads them.
+
 ```bash
 uvx modal setup
-MODAL_PROFILE=burkimbia-project uvx modal run --detach scripts/modal_train.py --no-wait
-uvx modal volume get wav2vec-mos-outputs wav2vec-mos ./outputs/
+export MODAL_PROFILE=burkimbia-project
+uvx modal run scripts/modal_train.py --config configs/moore-speech-corpus.yaml --prepare-features
+uvx modal run --detach scripts/modal_train.py --config configs/moore-speech-corpus.yaml --no-wait
+uvx modal volume get wav2vec-mos-outputs wav2vec-mos-corpus ./outputs/
+```
+
+### Evaluation split
+
+`burkimbia/moore-speech-corpus` has only a `train` split. `make-split` picks a
+leak-free eval set: whole recordings, only `cleaned` non-duplicate clips whose
+text appears nowhere else; duplicates stay in train. The result is committed in
+`configs/splits/` and pinned to a dataset revision.
+
+```bash
+uv run wav2vec-mos make-split --dataset burkimbia/moore-speech-corpus \
+    --revision <sha> --output configs/splits/moore-speech-corpus-eval.json
 ```
 
 See the docstring of `scripts/modal_train.py` for the smoke test, overrides,

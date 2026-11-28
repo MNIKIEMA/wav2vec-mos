@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import re
@@ -44,6 +45,9 @@ class Wav2VecConfig:
     output_dir: str
     model: str = ""
     dataset_config: str = ""
+    dataset_revision: str = ""
+    # JSON from `wav2vec-mos make-split`: these ids of train_split become eval_split.
+    eval_ids_file: str = ""
     train_split: str = "train"
     eval_split: str = "test"
     text_column: str = "text"
@@ -79,6 +83,10 @@ class Wav2VecConfig:
     # Use only the first N examples of each split (smoke tests); -1 = all.
     max_train_samples: int = -1
     max_eval_samples: int = -1
+    # Preprocessed features: saved here if missing, loaded if present (skips decoding).
+    prepared_dir: str = ""
+    # Only fill prepared_dir, then exit (a CPU-only step).
+    prepare_only: bool = False
 
 
 def _clean_text(batch: dict, col: str) -> dict:
@@ -197,7 +205,9 @@ def _head(dataset, n: int):
 
 def _prepare_split(dataset, processor, cfg: Wav2VecConfig):
     prepare_fn = lambda b: _prepare_dataset(b, processor, cfg)  # noqa: E731
-    num_proc = cfg.preprocessing_num_proc if cfg.preprocessing_num_proc and cfg.preprocessing_num_proc > 1 else None
+    num_proc = (
+        cfg.preprocessing_num_proc if cfg.preprocessing_num_proc and cfg.preprocessing_num_proc > 1 else None
+    )
     dataset = dataset.map(prepare_fn, num_proc=num_proc)
     keep_columns = {"input_features", "labels", cfg.length_column_name}
     remove_columns = [col for col in dataset.column_names if col not in keep_columns]
@@ -206,19 +216,55 @@ def _prepare_split(dataset, processor, cfg: Wav2VecConfig):
     return dataset
 
 
-def train(cfg: Wav2VecConfig) -> None:
+# Fields that change the prepared features; prepared_dir records them.
+_PREPARE_FIELDS = (
+    "model_name_or_path",
+    "dataset",
+    "dataset_config",
+    "dataset_revision",
+    "eval_ids_file",
+    "train_split",
+    "eval_split",
+    "text_column",
+    "sampling_rate",
+    "length_column_name",
+)
+
+
+def _prepare_signature(cfg: Wav2VecConfig) -> dict:
+    signature = {name: getattr(cfg, name) for name in _PREPARE_FIELDS}
+    if cfg.eval_ids_file:
+        signature["eval_ids_sha256"] = hashlib.sha256(Path(cfg.eval_ids_file).read_bytes()).hexdigest()
+    return signature
+
+
+def _split_by_ids(raw, cfg: Wav2VecConfig):
+    spec = json.loads(Path(cfg.eval_ids_file).read_text())
+    if spec.get("revision") and spec["revision"] != cfg.dataset_revision:
+        raise SystemExit(
+            f"{cfg.eval_ids_file} was made for revision {spec['revision']}; "
+            f"set --dataset_revision {spec['revision']}"
+        )
+    ids = set(spec["eval_ids"])
+    full = raw[cfg.train_split]
+    raw[cfg.eval_split] = full.filter(lambda i: i in ids, input_columns="id")
+    raw[cfg.train_split] = full.filter(lambda i: i not in ids, input_columns="id")
+    if len(raw[cfg.eval_split]) != len(ids):
+        raise SystemExit(f"Found {len(raw[cfg.eval_split])} of the {len(ids)} eval ids in the dataset")
+    return raw
+
+
+def _load_raw(cfg: Wav2VecConfig):
     from datasets import Audio, load_dataset
-    from transformers import Trainer, TrainingArguments
-
-    from wav2vec_mos.utils import get_run_name
-
-    if cfg.wandb_project:
-        os.environ.setdefault("WANDB_PROJECT", cfg.wandb_project)
 
     load_kwargs: dict = {"path": cfg.dataset}
     if cfg.dataset_config:
         load_kwargs["name"] = cfg.dataset_config
+    if cfg.dataset_revision:
+        load_kwargs["revision"] = cfg.dataset_revision
     raw = load_dataset(**load_kwargs)
+    if cfg.eval_ids_file:
+        raw = _split_by_ids(raw, cfg)
     raw = raw.cast_column("audio", Audio(sampling_rate=cfg.sampling_rate, decode=True))
     raw = raw.map(lambda b: _clean_text(b, cfg.text_column))
 
@@ -236,14 +282,79 @@ def train(cfg: Wav2VecConfig) -> None:
         split = raw[cfg.train_split].train_test_split(test_size=test_size, seed=42)
         raw[cfg.train_split] = split["train"]
         raw[cfg.eval_split] = split["test"]
+    return raw
 
-    vocab_path = Path(cfg.output_dir) / "vocab.json"
-    vocab_path.parent.mkdir(parents=True, exist_ok=True)
+
+def _load_prepared(cfg: Wav2VecConfig, prepared: Path):
+    from datasets import load_from_disk
+    from transformers import Wav2Vec2BertProcessor
+
+    saved = json.loads((prepared / "prepare.json").read_text())
+    expected = _prepare_signature(cfg)
+    if saved != expected:
+        diff = {
+            k: (saved.get(k), expected.get(k))
+            for k in saved.keys() | expected.keys()
+            if saved.get(k) != expected.get(k)
+        }
+        raise SystemExit(f"{prepared} was prepared with other settings (saved, now): {diff}")
+    processor = Wav2Vec2BertProcessor.from_pretrained(prepared / "processor")
+    return processor, load_from_disk(prepared / "train"), load_from_disk(prepared / "eval")
+
+
+def _prepare_and_save(cfg: Wav2VecConfig, prepared: Path):
+    from datasets import disable_caching
+
+    # Features go to prepared_dir only, not a second copy in the HF cache.
+    disable_caching()
+    raw = _load_raw(cfg)
+    prepared.mkdir(parents=True, exist_ok=True)
+    processor = _build_processor(raw[cfg.train_split], raw[cfg.eval_split], cfg, prepared / "vocab.json")
+    train_ds = _prepare_split(raw[cfg.train_split], processor, cfg)
+    test_ds = _prepare_split(raw[cfg.eval_split], processor, cfg)
+    processor.save_pretrained(prepared / "processor")
+    train_ds.save_to_disk(prepared / "train")
+    test_ds.save_to_disk(prepared / "eval")
+    # Written last: its presence means the directory is complete.
+    (prepared / "prepare.json").write_text(json.dumps(_prepare_signature(cfg), indent=2))
+    print(f"Prepared {len(train_ds)} train / {len(test_ds)} eval examples in {prepared}", flush=True)
+    return processor, train_ds, test_ds
+
+
+def train(cfg: Wav2VecConfig) -> None:
+    from transformers import Trainer, TrainingArguments
+
+    from wav2vec_mos.utils import get_run_name
+
+    if cfg.wandb_project:
+        os.environ.setdefault("WANDB_PROJECT", cfg.wandb_project)
+
+    prepared = Path(cfg.prepared_dir) if cfg.prepared_dir else None
+    if prepared and (prepared / "prepare.json").exists():
+        processor, train_ds, test_ds = _load_prepared(cfg, prepared)
+    elif prepared:
+        processor, train_ds, test_ds = _prepare_and_save(cfg, prepared)
+    else:
+        if cfg.prepare_only:
+            raise SystemExit("--prepare_only needs --prepared_dir")
+        raw = _load_raw(cfg)
+        vocab_path = Path(cfg.output_dir) / "vocab.json"
+        vocab_path.parent.mkdir(parents=True, exist_ok=True)
+        processor = _build_processor(raw[cfg.train_split], raw[cfg.eval_split], cfg, vocab_path)
+        # Subset before the costly audio preprocessing.
+        train_ds = _prepare_split(_head(raw[cfg.train_split], cfg.max_train_samples), processor, cfg)
+        test_ds = _prepare_split(_head(raw[cfg.eval_split], cfg.max_eval_samples), processor, cfg)
+    if cfg.prepare_only:
+        return
+    train_ds = _head(train_ds, cfg.max_train_samples)
+    test_ds = _head(test_ds, cfg.max_eval_samples)
+
+    Path(cfg.output_dir).mkdir(parents=True, exist_ok=True)
+    processor.save_pretrained(cfg.output_dir)
     # The resolved config (YAML + overrides) next to the checkpoints, also pushed to the Hub.
-    (vocab_path.parent / "train_config.json").write_text(
+    (Path(cfg.output_dir) / "train_config.json").write_text(
         json.dumps(asdict(cfg), ensure_ascii=False, indent=2)
     )
-    processor = _build_processor(raw[cfg.train_split], raw[cfg.eval_split], cfg, vocab_path)
 
     raw_hub_id = cfg.hub_model_id
     if raw_hub_id and "/" not in raw_hub_id:
@@ -263,11 +374,6 @@ def train(cfg: Wav2VecConfig) -> None:
 
     if cfg.push_to_hub:
         processor.push_to_hub(hub_model_id or cfg.output_dir, private=cfg.hub_private)
-
-    # Subset after the vocabulary is built (from the full text) and before the costly
-    # audio preprocessing.
-    train_ds = _prepare_split(_head(raw[cfg.train_split], cfg.max_train_samples), processor, cfg)
-    test_ds = _prepare_split(_head(raw[cfg.eval_split], cfg.max_eval_samples), processor, cfg)
 
     model = _load_model(cfg, processor)
 

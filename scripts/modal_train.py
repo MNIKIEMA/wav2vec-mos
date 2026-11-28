@@ -1,10 +1,18 @@
-"""Run scripts/train.sh on a Modal GPU.
+"""Run scripts/train.sh on Modal: features on CPU, then training on a GPU.
 
 The experiment config (configs/train.yaml by default, --config to pick another)
-is the single source of hyperparameters, as on Vertex AI. This wrapper only adds `--output_dir /outputs/wav2vec-mos` (a later option wins
-in HfArgumentParser), so checkpoints and the final model live on the
-`wav2vec-mos-outputs` Modal Volume and survive the container. The HF cache
-(base model, dataset, preprocessed `map` cache) lives on `wav2vec-mos-hf-cache`.
+is the single source of hyperparameters, as on Vertex AI. This wrapper only adds
+two options (a later option wins in HfArgumentParser):
+
+- `--output_dir /outputs/<name>`, where <name> is the last part of the config's
+  output_dir: checkpoints and the final model live on the `wav2vec-mos-outputs`
+  Modal Volume and survive the container.
+- `--prepared_dir /cache/prepared/<config file name>`: audio features computed
+  once by `--prepare-features` on CPUs (no GPU billed while decoding audio), loaded by
+  every training run of that config. Changing the data settings of a config
+  (dataset, revision, eval ids, ...) makes training refuse the old features.
+
+The HF cache (base model, raw dataset) and the features live on `wav2vec-mos-hf-cache`.
 
 One-time setup (from your own terminal):
 
@@ -21,11 +29,19 @@ profile once with `uvx modal profile activate burkimbia-project`).
 
 Run from the repository root:
 
+    # 1. features on CPU, once per config data settings (can also run detached)
+    uvx modal run scripts/modal_train.py --config configs/moore-speech-corpus.yaml --prepare-features
+
+    # 2. training on the GPU
+    uvx modal run --detach scripts/modal_train.py --config configs/moore-speech-corpus.yaml --no-wait
+
     # smoke test: 512/128 clips, 20 steps, no Hub push, no W&B, separate output dir
     # (the first run still downloads the whole dataset into the cache volume)
     uvx modal run scripts/modal_train.py --extra-args "--max_train_samples 512 \
         --max_eval_samples 128 --max_steps 20 --eval_steps 10 --save_steps 10 \
         --no_push_to_hub --report_to none --output_dir /outputs/smoke"
+    # (uses the prepared features if they exist; without them, add --prepared_dir ""
+    # to the extra args to decode the subset on the GPU container instead)
 
     # full run: --detach plus --no-wait. The command returns at once and nothing
     # in this terminal can cancel the run. (With --detach alone, Ctrl+C in the
@@ -38,14 +54,14 @@ Run from the repository root:
 
     # resume after a timeout or failure, continuing the same W&B run
     uvx modal run --detach scripts/modal_train.py --no-wait \
-        --extra-args "--resume_from_checkpoint /outputs/wav2vec-mos/checkpoint-1234" \
+        --extra-args "--resume_from_checkpoint /outputs/<name>/checkpoint-1234" \
         --wandb-run-id <id from the W&B run URL>
 
     # logs, stop, results
     uvx modal app logs wav2vec-mos
     uvx modal app stop wav2vec-mos
-    uvx modal volume ls wav2vec-mos-outputs wav2vec-mos
-    uvx modal volume get wav2vec-mos-outputs wav2vec-mos ./outputs/
+    uvx modal volume ls wav2vec-mos-outputs <name>
+    uvx modal volume get wav2vec-mos-outputs <name> ./outputs/
 
 GPU type: set MODAL_GPU when launching (default A100-80GB), e.g.
 MODAL_GPU=A100-40GB uvx modal run ... (lower --per_device_train_batch_size to fit).
@@ -93,6 +109,56 @@ SECRETS = [
     if name.strip()
 ]
 REQUIRED_KEYS = ["HF_TOKEN", "WANDB_API_KEY"]
+PREPARE_CPUS = 32
+
+
+def _prepared_dir(config: str) -> str:
+    return f"{CACHE}/prepared/{Path(config).stem}"
+
+
+def _output_dir(config: str) -> str:
+    import yaml  # in the image, not necessarily in the local `modal` environment
+
+    values = yaml.safe_load((Path(REMOTE_ROOT) / config).read_text()) or {}
+    return f"{OUTPUTS}/{Path(values.get('output_dir', 'outputs/wav2vec-mos')).name}"
+
+
+def _run(config: str, args: list[str], env_extra: dict | None = None) -> None:
+    cmd = ["bash", "scripts/train.sh", *args]
+    env = dict(os.environ, CONFIG=config, **(env_extra or {}))
+    print("Running:", f"CONFIG={config}", shlex.join(cmd), flush=True)
+    try:
+        subprocess.run(cmd, cwd=REMOTE_ROOT, env=env, check=True)
+    finally:
+        # Also on failure (e.g. a Hub push error at the very end): keep what was written.
+        outputs.commit()
+        cache.commit()
+
+
+@app.function(
+    cpu=float(PREPARE_CPUS),
+    memory=64 * 1024,
+    # Temporary `map` files before the features are saved to the volume.
+    ephemeral_disk=200 * 1024,
+    volumes={OUTPUTS: outputs, CACHE: cache},
+    secrets=SECRETS,
+    timeout=8 * 60 * 60,
+    retries=0,
+)
+def prepare(config: str, extra_args: str = "") -> None:
+    _run(
+        config,
+        [
+            "--output_dir",
+            _output_dir(config),
+            "--prepared_dir",
+            _prepared_dir(config),
+            "--prepare_only",
+            "--preprocessing_num_proc",
+            str(PREPARE_CPUS),
+            *shlex.split(extra_args),
+        ],
+    )
 
 
 @app.function(
@@ -110,31 +176,34 @@ def train(config: str, extra_args: str = "", wandb_run_id: str = "") -> None:
     missing = [key for key in REQUIRED_KEYS if not os.environ.get(key)]
     if missing:
         raise SystemExit(f"Missing {', '.join(missing)}: add them to a secret listed in MODAL_SECRETS")
-    cmd = [
-        "bash",
-        "scripts/train.sh",
-        "--output_dir",
-        f"{OUTPUTS}/wav2vec-mos",
-        *shlex.split(extra_args),
-    ]
-    env = dict(os.environ, CONFIG=config)
-    if wandb_run_id:
-        env |= {"WANDB_RUN_ID": wandb_run_id, "WANDB_RESUME": "must"}
-    print("Running:", shlex.join(cmd), flush=True)
-    try:
-        subprocess.run(cmd, cwd=REMOTE_ROOT, env=env, check=True)
-    finally:
-        # Also on failure (e.g. a Hub push error at the very end): keep the checkpoints.
-        outputs.commit()
-        cache.commit()
+    extra = shlex.split(extra_args)
+    prepared = _prepared_dir(config)
+    if "--prepared_dir" not in extra and not (Path(prepared) / "prepare.json").exists():
+        raise SystemExit(
+            f"No prepared features in {prepared}: run with --prepare-features first (CPU only), "
+            "or add --prepared_dir '' to the extra args to decode audio on the GPU container"
+        )
+    env = {"WANDB_RUN_ID": wandb_run_id, "WANDB_RESUME": "must"} if wandb_run_id else {}
+    _run(config, ["--output_dir", _output_dir(config), "--prepared_dir", prepared, *extra], env)
 
 
 @app.local_entrypoint()
 def main(
-    config: str = "configs/train.yaml", extra_args: str = "", wandb_run_id: str = "", wait: bool = True
+    config: str = "configs/train.yaml",
+    extra_args: str = "",
+    wandb_run_id: str = "",
+    wait: bool = True,
+    prepare_features: bool = False,
 ) -> None:
     if not (ROOT / config).is_file():
         raise SystemExit(f"No such config: {config} (paths are relative to the repository root)")
+    if prepare_features:
+        # CPU only: decode audio and compute features into the cache volume.
+        if wait:
+            prepare.remote(config, extra_args)
+        else:
+            print(f"Started {prepare.spawn(config, extra_args).object_id}.")
+        return
     if wait:
         # Streams logs; Ctrl+C here cancels the run, even with --detach.
         train.remote(config, extra_args, wandb_run_id)

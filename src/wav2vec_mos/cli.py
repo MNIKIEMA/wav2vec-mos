@@ -29,7 +29,7 @@ def main() -> None:
     load_dotenv()
 
     parser = argparse.ArgumentParser(prog="wav2vec-mos", add_help=False)
-    parser.add_argument("command", choices=["train", "infer", "export-onnx"])
+    parser.add_argument("command", choices=["train", "infer", "export-onnx", "make-split"])
     args, remaining = parser.parse_known_args()
 
     if args.command == "train":
@@ -40,6 +40,11 @@ def main() -> None:
             remaining = _config_args(remaining[0], Wav2VecConfig) + remaining[1:]
         (cfg,) = HfArgumentParser(Wav2VecConfig).parse_args_into_dataclasses(remaining)
         train(cfg)
+    elif args.command == "make-split":
+        from wav2vec_mos.split import SplitConfig, make_split
+
+        (cfg,) = HfArgumentParser(SplitConfig).parse_args_into_dataclasses(remaining)
+        make_split(cfg)
     elif args.command == "export-onnx":
         from wav2vec_mos.export_onnx import Wav2VecExportConfig, export_onnx
 
