@@ -61,6 +61,14 @@ class Wav2VecConfig:
     eval_steps: int = 300
     logging_steps: int = 100
     save_total_limit: int = 2
+    # At the end, reload the best checkpoint (by metric_for_best_model) before saving and
+    # pushing; that checkpoint is never deleted by save_total_limit.
+    load_best_model_at_end: bool = False
+    metric_for_best_model: str = "wer"
+    greater_is_better: bool = False
+    # Stop after this many evaluations in a row without improvement; 0 = off.
+    # Needs load_best_model_at_end.
+    early_stopping_patience: int = 0
     freeze_feature_encoder: bool = True
     gradient_checkpointing: bool = True
     fp16: bool = True
@@ -324,13 +332,25 @@ def _prepare_and_save(cfg: Wav2VecConfig, prepared: Path):
     return processor, train_ds, test_ds
 
 
+def _check_best_model_options(cfg: Wav2VecConfig) -> None:
+    """Fail before loading data, not after (TrainingArguments checks the same later)."""
+    if cfg.early_stopping_patience > 0 and not cfg.load_best_model_at_end:
+        raise SystemExit("--early_stopping_patience needs --load_best_model_at_end true")
+    if cfg.load_best_model_at_end and cfg.save_steps % cfg.eval_steps:
+        raise SystemExit(
+            f"--load_best_model_at_end needs save_steps ({cfg.save_steps}) "
+            f"to be a multiple of eval_steps ({cfg.eval_steps})"
+        )
+
+
 def train(cfg: Wav2VecConfig) -> None:
-    from transformers import Trainer, TrainingArguments
+    from transformers import EarlyStoppingCallback, Trainer, TrainingArguments
 
     from wav2vec_mos.utils import get_run_name
 
     if cfg.wandb_project:
         os.environ.setdefault("WANDB_PROJECT", cfg.wandb_project)
+    _check_best_model_options(cfg)
 
     prepared = Path(cfg.prepared_dir) if cfg.prepared_dir else None
     if prepared and (prepared / "prepare.json").exists():
@@ -397,6 +417,9 @@ def train(cfg: Wav2VecConfig) -> None:
         learning_rate=cfg.learning_rate,
         warmup_steps=cfg.warmup_steps,
         save_total_limit=cfg.save_total_limit,
+        load_best_model_at_end=cfg.load_best_model_at_end,
+        metric_for_best_model=cfg.metric_for_best_model,
+        greater_is_better=cfg.greater_is_better,
         push_to_hub=cfg.push_to_hub,
         hub_private_repo=cfg.hub_private,
         report_to=cfg.report_to,
@@ -414,6 +437,11 @@ def train(cfg: Wav2VecConfig) -> None:
         train_dataset=train_ds,
         eval_dataset=test_ds,
         processing_class=processor,
+        callbacks=(
+            [EarlyStoppingCallback(early_stopping_patience=cfg.early_stopping_patience)]
+            if cfg.early_stopping_patience > 0
+            else None
+        ),
     )
 
     trainer.train(resume_from_checkpoint=cfg.resume_from_checkpoint or None)

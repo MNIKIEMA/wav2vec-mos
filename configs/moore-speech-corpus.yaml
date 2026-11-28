@@ -16,11 +16,20 @@ hub_model_id: burkimbia/wav2vec-mos-corpus
 hub_private: true
 wandb_project: Wav2Vec-BERT-2.0
 
-num_train_epochs: 5
+num_train_epochs: 8
 per_device_train_batch_size: 32
 gradient_accumulation_steps: 1
 learning_rate: 2.0e-5
 freeze_feature_encoder: true
 gradient_checkpointing: true
+
+# Evaluate and save every 600 steps (~4.6 per epoch of 2,756 steps); keep the best
+# checkpoint by eval WER and stop after 5 evaluations (3,000 steps) without improvement.
+eval_steps: 600
+save_steps: 600
+load_best_model_at_end: true
+metric_for_best_model: wer
+greater_is_better: false
+early_stopping_patience: 5
 
 preprocessing_num_proc: 4
