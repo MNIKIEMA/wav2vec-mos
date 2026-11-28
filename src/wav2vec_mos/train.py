@@ -54,6 +54,7 @@ class Wav2VecConfig:
     num_train_epochs: int = 10
     max_steps: int = -1
     per_device_train_batch_size: int = 16
+    per_device_eval_batch_size: int = 8
     gradient_accumulation_steps: int = 2
     learning_rate: float = 5e-5
     warmup_steps: int = 500
@@ -72,6 +73,12 @@ class Wav2VecConfig:
     freeze_feature_encoder: bool = True
     gradient_checkpointing: bool = True
     fp16: bool = True
+    # bf16 needs Ampere or newer (A100, RTX 30xx); set fp16 false with it.
+    bf16: bool = False
+    # TF32 matmuls (Ampere or newer).
+    tf32: bool = False
+    # See _DataCollatorCTCWithPadding; 0 = pad to the longest example only.
+    pad_to_multiple_of: int = 0
     attention_dropout: float = 0.0
     hidden_dropout: float = 0.0
     feat_proj_dropout: float = 0.0
@@ -122,12 +129,21 @@ def _build_vocab_dict(train_vocab, test_vocab) -> dict:
 class _DataCollatorCTCWithPadding:
     processor: Any
     padding: bool | str = True
+    # Round the padded length up to a multiple of this many frames (None = no rounding).
+    # Fewer distinct batch shapes means cuDNN plans each convolution shape once instead
+    # of on almost every step.
+    pad_to_multiple_of: int | None = None
 
     def __call__(self, features: list[dict[str, list[int] | torch.Tensor]]) -> dict[str, torch.Tensor]:
         input_features = [{"input_features": f["input_features"]} for f in features]
         label_features = [{"input_ids": f["labels"]} for f in features]
 
-        batch = self.processor.pad(input_features, padding=self.padding, return_tensors="pt")
+        batch = self.processor.pad(
+            input_features,
+            padding=self.padding,
+            pad_to_multiple_of=self.pad_to_multiple_of,
+            return_tensors="pt",
+        )
         labels_batch = self.processor.pad(labels=label_features, padding=self.padding, return_tensors="pt")
 
         labels = labels_batch["input_ids"].masked_fill(labels_batch.attention_mask.ne(1), -100)
@@ -332,8 +348,10 @@ def _prepare_and_save(cfg: Wav2VecConfig, prepared: Path):
     return processor, train_ds, test_ds
 
 
-def _check_best_model_options(cfg: Wav2VecConfig) -> None:
+def _check_options(cfg: Wav2VecConfig) -> None:
     """Fail before loading data, not after (TrainingArguments checks the same later)."""
+    if cfg.fp16 and cfg.bf16:
+        raise SystemExit("Pick one of --fp16 and --bf16 (add --no_fp16 with --bf16)")
     if cfg.early_stopping_patience > 0 and not cfg.load_best_model_at_end:
         raise SystemExit("--early_stopping_patience needs --load_best_model_at_end true")
     if cfg.load_best_model_at_end and cfg.save_steps % cfg.eval_steps:
@@ -350,7 +368,7 @@ def train(cfg: Wav2VecConfig) -> None:
 
     if cfg.wandb_project:
         os.environ.setdefault("WANDB_PROJECT", cfg.wandb_project)
-    _check_best_model_options(cfg)
+    _check_options(cfg)
 
     prepared = Path(cfg.prepared_dir) if cfg.prepared_dir else None
     if prepared and (prepared / "prepare.json").exists():
@@ -411,6 +429,9 @@ def train(cfg: Wav2VecConfig) -> None:
         max_steps=cfg.max_steps,
         gradient_checkpointing=cfg.gradient_checkpointing,
         fp16=cfg.fp16,
+        bf16=cfg.bf16,
+        tf32=cfg.tf32 or None,
+        per_device_eval_batch_size=cfg.per_device_eval_batch_size,
         save_steps=cfg.save_steps,
         eval_steps=cfg.eval_steps,
         logging_steps=cfg.logging_steps,
@@ -431,7 +452,9 @@ def train(cfg: Wav2VecConfig) -> None:
 
     trainer = Trainer(
         model=model,
-        data_collator=_DataCollatorCTCWithPadding(processor=processor),
+        data_collator=_DataCollatorCTCWithPadding(
+            processor=processor, pad_to_multiple_of=cfg.pad_to_multiple_of or None
+        ),
         args=training_args,
         compute_metrics=_make_compute_metrics(processor),
         train_dataset=train_ds,
