@@ -87,6 +87,9 @@ class Wav2VecConfig:
     push_to_hub: bool = True
     hub_model_id: str = ""
     hub_private: bool = False
+    # "end": one push after training. Transformers' default ("every_save") pushes every
+    # checkpoint, and each 2.4 GB version stays in the repo history and in the storage quota.
+    hub_strategy: str = "end"
     report_to: str = "wandb"
     run_name: str = ""
     wandb_project: str = ""
@@ -443,6 +446,7 @@ def train(cfg: Wav2VecConfig) -> None:
         greater_is_better=cfg.greater_is_better,
         push_to_hub=cfg.push_to_hub,
         hub_private_repo=cfg.hub_private,
+        hub_strategy=cfg.hub_strategy,
         report_to=cfg.report_to,
         run_name=run_name,
         dataloader_num_workers=cfg.dataloader_num_workers,
