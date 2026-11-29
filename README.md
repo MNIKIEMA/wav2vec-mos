@@ -16,15 +16,24 @@ automatically via `python-dotenv`.
 
 ## Training
 
+Hyperparameters live in [`configs/train.yaml`](configs/train.yaml) (fields of
+`Wav2VecConfig` in `src/wav2vec_mos/train.py`).
+
 ```bash
 ./scripts/train.sh
 ```
 
-Override any field on the command line, e.g.:
+Override any field on the command line, or use another config:
 
 ```bash
 ./scripts/train.sh --num_train_epochs 10
+CONFIG=configs/other.yaml ./scripts/train.sh
+# without the script:
+uv run wav2vec-mos train configs/train.yaml --num_train_epochs 10
 ```
+
+The resolved config (YAML plus overrides) is saved as `train_config.json` in
+the output directory and pushed to the Hub with the model.
 
 ## Inference
 
@@ -73,6 +82,38 @@ docker run --gpus all --rm \
     wav2vec-mos:latest \
     scripts/train.sh
 ```
+
+## Modal Training
+
+`scripts/modal_train.py` runs `scripts/train.sh` (with `configs/train.yaml`, or `--config`) on a Modal GPU (default
+A100-80GB), with outputs on the `wav2vec-mos-outputs` volume. It doesn't use
+the Docker image.
+
+Audio features are computed once on CPUs (`--prepare-features`) and saved to
+the cache volume; the GPU run loads them.
+
+```bash
+uvx modal setup
+export MODAL_PROFILE=burkimbia-project
+uvx modal run scripts/modal_train.py --config configs/moore-speech-corpus.yaml --prepare-features
+uvx modal run --detach scripts/modal_train.py --config configs/moore-speech-corpus.yaml --no-wait
+uvx modal volume get wav2vec-mos-outputs wav2vec-mos-corpus ./outputs/
+```
+
+### Evaluation split
+
+`burkimbia/moore-speech-corpus` has only a `train` split. `make-split` picks a
+leak-free eval set: whole recordings, only `cleaned` non-duplicate clips whose
+text appears nowhere else; duplicates stay in train. The result is committed in
+`configs/splits/` and pinned to a dataset revision.
+
+```bash
+uv run wav2vec-mos make-split --dataset burkimbia/moore-speech-corpus \
+    --revision <sha> --output configs/splits/moore-speech-corpus-eval.json
+```
+
+See the docstring of `scripts/modal_train.py` for the smoke test, overrides,
+resuming and choosing the GPU.
 
 ## Vertex AI Training
 

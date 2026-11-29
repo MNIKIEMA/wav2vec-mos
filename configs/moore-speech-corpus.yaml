@@ -1,0 +1,42 @@
+# Training on burkimbia/moore-speech-corpus (131 h). Experiment config for
+# `wav2vec-mos train` (fields of Wav2VecConfig in src/wav2vec_mos/train.py;
+# unset fields keep their defaults there).
+# Command-line options override these values:
+#   CONFIG=configs/moore-speech-corpus.yaml scripts/train.sh --num_train_epochs 10
+
+model_name_or_path: facebook/w2v-bert-2.0
+dataset: burkimbia/moore-speech-corpus
+dataset_revision: 4178ae67e825656e80e2f836d7b8c90f687c0668
+# 2,000 leak-free eval clips (wav2vec-mos make-split); duplicates stay in train.
+eval_ids_file: configs/splits/moore-speech-corpus-eval.json
+length_column_name: duration
+output_dir: outputs/wav2vec-mos-corpus
+
+hub_model_id: burkimbia/wav2vec-mos-corpus
+hub_private: true
+wandb_project: Wav2Vec-BERT-2.0
+
+num_train_epochs: 8
+per_device_train_batch_size: 32
+gradient_accumulation_steps: 1
+learning_rate: 2.0e-5
+freeze_feature_encoder: true
+gradient_checkpointing: true
+# A100 speed (benchmarked: ~38% faster training, 2.3x faster eval than fp16 without
+# rounding). Gradient checkpointing must stay on at batch 32 (out of memory without it).
+fp16: false
+bf16: true
+tf32: true
+pad_to_multiple_of: 32
+per_device_eval_batch_size: 32
+
+# Evaluate and save every 600 steps (~4.6 per epoch of 2,756 steps); keep the best
+# checkpoint by eval WER and stop after 5 evaluations (3,000 steps) without improvement.
+eval_steps: 600
+save_steps: 600
+load_best_model_at_end: true
+metric_for_best_model: wer
+greater_is_better: false
+early_stopping_patience: 5
+
+preprocessing_num_proc: 4

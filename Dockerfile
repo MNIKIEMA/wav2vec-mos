@@ -75,6 +75,9 @@ RUN uv venv --system-site-packages .venv \
         --no-install-package nvidia-nvtx-cu12 \
     && rm -rf "${UV_CACHE_DIR}"
 
+# After the dependency layer: editing a config doesn't reinstall dependencies.
+COPY configs ./configs
+
 RUN python -c "import torch; assert torch.__version__.startswith('2.11.0'), torch.__version__; print('Training image ready:', torch.__version__, 'CUDA', torch.version.cuda)"
 
 RUN mkdir -p "${HF_HOME}" "${WANDB_DIR}"

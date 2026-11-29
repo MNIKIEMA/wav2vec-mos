@@ -18,6 +18,7 @@ dependencies = [
     "jiwer>=3.0",
     "wandb",
     "python-dotenv>=1.0",
+    "pyyaml>=6.0",
     "huggingface-hub>=0.24",
     "nvidia-cuda-nvrtc-cu12; sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
